@@ -2505,6 +2505,192 @@ a {
   color: var(--plum);
 }
 
+/* Header Sync Pill & Sync Modal */
+@keyframes spinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin-icon {
+  animation: spinSlow 1.1s linear infinite;
+}
+
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--porcelain);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.sync-pill:hover {
+  background: var(--petal);
+  border-color: var(--blush-deep);
+  color: var(--plum);
+}
+
+.sync-pill.sync-synced {
+  background: var(--sage-soft);
+  border-color: var(--sage-border);
+  color: var(--sage);
+}
+
+.sync-pill.sync-syncing {
+  background: var(--petal);
+  border-color: var(--rose-soft);
+  color: var(--plum);
+}
+
+.sync-pill.sync-offline,
+.sync-pill.sync-error {
+  background: var(--danger-soft);
+  border-color: #ecc4cd;
+  color: var(--danger);
+}
+
+.sync-status-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 13px 15px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+  background: var(--cream);
+}
+
+.sync-status-card.status-synced {
+  background: var(--sage-soft);
+  border-color: var(--sage-border);
+  color: var(--sage);
+}
+
+.sync-status-card.status-offline,
+.sync-status-card.status-error {
+  background: var(--danger-soft);
+  border-color: #ecc4cd;
+  color: var(--danger);
+}
+
+.sync-status-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.sync-status-left strong {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--ink);
+}
+
+.sync-status-left p {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.sync-form {
+  display: grid;
+  gap: 12px;
+}
+
+.sync-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.sync-guide-box {
+  border-top: 1px dashed var(--line);
+  padding-top: 12px;
+}
+
+.sync-guide-toggle {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 4px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--plum);
+}
+
+.sync-guide-arrow {
+  font-size: 1.05rem;
+  line-height: 1;
+}
+
+.sync-sql-wrap {
+  margin-top: 8px;
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.sync-sql-pre {
+  width: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #fdf6f2;
+  border: 1px solid var(--line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-x: auto;
+}
+
+.sync-backup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--petal);
+  border: 1px solid var(--blush);
+}
+
+.sync-backup-title {
+  display: block;
+  font-size: 0.82rem;
+  color: var(--ink);
+}
+
+.sync-backup-sub {
+  margin: 2px 0 0;
+  font-size: 0.73rem;
+  color: var(--ink-secondary);
+}
+
+.sync-backup-btns {
+  display: flex;
+  gap: 7px;
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .hero-spread {

@@ -3,10 +3,13 @@ import {
   AlarmClock,
   BellRing,
   CalendarHeart,
+  Cloud,
+  CloudOff,
   FileUp,
   KeyRound,
   Lock,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   VolumeX,
@@ -20,12 +23,26 @@ import FileUploaderModal from './components/FileUploaderModal';
 import ReminderPanel from './components/ReminderPanel';
 import RibbonTimeline from './components/RibbonTimeline';
 import SubjectCard from './components/SubjectCard';
+import SyncModal from './components/SyncModal';
 import TaskModal from './components/TaskModal';
 import Toast from './components/Toast';
 import { INITIAL_SCHEDULE, STORAGE_KEYS } from './data/schedule';
 import { SUBJECT_FILES } from './data/subjectFiles';
 import { ALARM_SOUNDS, startLoopingAlarm, stopLoopingAlarm } from './utils/alarmAudio';
 import { getStoredPasswordHash, hashPassword, savePasswordHash } from './utils/auth';
+import {
+  clearCloudConfig,
+  createSyncChannel,
+  downloadBackupFile,
+  isCloudConfigured,
+  loadCloudConfig,
+  loadSyncMeta,
+  parseBackupFile,
+  pullCloudState,
+  pushCloudState,
+  saveCloudConfig,
+  saveSyncMeta,
+} from './utils/cloudSync';
 import {
   daysUntil,
   formatCountdownLabel,
@@ -93,10 +110,29 @@ export default function App() {
   const [taskModal, setTaskModal] = useState(null); // { mode: 'add'|'edit', task? }
   const [uploadModalSubject, setUploadModalSubject] = useState(null); // string | null
   const [showChangePassword, setShowChangePassword] = useState(false);
+  const [showSyncModal, setShowSyncModal] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
   const [ringingAlarm, setRingingAlarm] = useState(null);
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
+
+  // Sync & durability state
+  const [cloudConfig, setCloudConfig] = useState(() => loadCloudConfig());
+  const [syncMeta, setSyncMeta] = useState(() => loadSyncMeta());
+  const [syncStatus, setSyncStatus] = useState(() =>
+    isCloudConfigured(loadCloudConfig())
+      ? navigator.onLine === false
+        ? 'offline'
+        : 'idle'
+      : 'local'
+  );
+  const [syncError, setSyncError] = useState('');
+  const syncChannelRef = useRef(null);
+  const pushTimerRef = useRef(null);
+  const isApplyingRemoteRef = useRef(false);
+  const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
+  const latestStateRef = useRef(null);
+  const initialMountRef = useRef(true);
 
   const showToast = useCallback((message, tone = 'rose') => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -116,38 +152,277 @@ export default function App() {
     setLedger((prev) => [entry, ...prev].slice(0, 150));
   }, []);
 
-  // Persist schedule, ledger, reminders, and alarm preferences
+  // Keep latest state snapshot accessible for keepalive flushes & callbacks
+  latestStateRef.current = {
+    schedule,
+    ledger,
+    reminders,
+    alarmSettings,
+    passwordHash,
+    updatedAt: syncMeta.updatedAt || new Date().toISOString(),
+  };
+
+  const applyIncomingSnapshot = useCallback((snapshot, sourceLabel = '') => {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    isApplyingRemoteRef.current = true;
+    if (Array.isArray(snapshot.schedule) && snapshot.schedule.length > 0) {
+      setSchedule(snapshot.schedule);
+    }
+    if (Array.isArray(snapshot.ledger)) {
+      setLedger(snapshot.ledger);
+    }
+    if (Array.isArray(snapshot.reminders)) {
+      setReminders(snapshot.reminders);
+    }
+    if (snapshot.alarmSettings && typeof snapshot.alarmSettings === 'object') {
+      setAlarmSettings({
+        soundId: snapshot.alarmSettings.soundId || ALARM_SOUNDS[0].id,
+        volume: typeof snapshot.alarmSettings.volume === 'number' ? snapshot.alarmSettings.volume : 0.75,
+      });
+    }
+    if (typeof snapshot.passwordHash === 'string' && snapshot.passwordHash) {
+      savePasswordHash(snapshot.passwordHash);
+      setPasswordHash(snapshot.passwordHash);
+    }
+    const nextUpdatedAt = snapshot.updatedAt || new Date().toISOString();
+    const nextMeta = {
+      updatedAt: nextUpdatedAt,
+      lastSyncedAt: sourceLabel === 'cloud' ? new Date().toISOString() : loadSyncMeta().lastSyncedAt,
+      pendingPush: false,
+    };
+    setSyncMeta(nextMeta);
+    saveSyncMeta(nextMeta);
+    window.setTimeout(() => {
+      isApplyingRemoteRef.current = false;
+    }, 50);
+  }, []);
+
+  const performCloudPush = useCallback(
+    async (configOverride = null, options = {}) => {
+      const cfg = configOverride || cloudConfig;
+      if (!isCloudConfigured(cfg)) {
+        setSyncStatus('local');
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        const queuedMeta = { ...loadSyncMeta(), pendingPush: true };
+        setSyncMeta(queuedMeta);
+        saveSyncMeta(queuedMeta);
+        setSyncStatus('offline');
+        return;
+      }
+      const snapshot = latestStateRef.current;
+      if (!snapshot) return;
+      if (!options.keepalive) setSyncStatus('syncing');
+      setSyncError('');
+      try {
+        const result = await pushCloudState(cfg, snapshot, options);
+        const nowIso = new Date().toISOString();
+        const doneMeta = {
+          updatedAt: result?.updatedAt || snapshot.updatedAt || nowIso,
+          lastSyncedAt: nowIso,
+          pendingPush: false,
+        };
+        setSyncMeta(doneMeta);
+        saveSyncMeta(doneMeta);
+        setSyncStatus('synced');
+      } catch (err) {
+        const failedMeta = { ...loadSyncMeta(), pendingPush: true };
+        setSyncMeta(failedMeta);
+        saveSyncMeta(failedMeta);
+        setSyncStatus('error');
+        setSyncError(err?.message || 'Unable to sync with cloud right now.');
+      }
+    },
+    [cloudConfig]
+  );
+
+  const performCloudPull = useCallback(
+    async (configOverride = null, { silent = true } = {}) => {
+      const cfg = configOverride || cloudConfig;
+      if (!isCloudConfigured(cfg)) {
+        setSyncStatus('local');
+        return false;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setSyncStatus('offline');
+        return false;
+      }
+      if (!silent) setSyncStatus('syncing');
+      setSyncError('');
+      try {
+        const remote = await pullCloudState(cfg);
+        const localMeta = loadSyncMeta();
+        if (!remote.found || !remote.payload) {
+          // Seed cloud with current local data on first connect
+          await performCloudPush(cfg);
+          return true;
+        }
+        const remoteMs = remote.updatedAt ? new Date(remote.updatedAt).getTime() : 0;
+        const localMs = localMeta.updatedAt ? new Date(localMeta.updatedAt).getTime() : 0;
+
+        if (remoteMs > localMs && !localMeta.pendingPush) {
+          applyIncomingSnapshot({ ...remote.payload, updatedAt: remote.updatedAt }, 'cloud');
+          setSyncStatus('synced');
+          if (!silent) showToast('Synced latest progress from cloud.', 'success');
+          return true;
+        }
+        if (localMeta.pendingPush || localMs > remoteMs) {
+          await performCloudPush(cfg);
+          return true;
+        }
+        const refreshedMeta = { ...localMeta, lastSyncedAt: new Date().toISOString() };
+        setSyncMeta(refreshedMeta);
+        saveSyncMeta(refreshedMeta);
+        setSyncStatus('synced');
+        return true;
+      } catch (err) {
+        setSyncStatus('error');
+        setSyncError(err?.message || 'Could not reach cloud sync.');
+        return false;
+      }
+    },
+    [cloudConfig, applyIncomingSnapshot, performCloudPush, showToast]
+  );
+
+  // Persist schedule, ledger, reminders, and alarm preferences + cross-tab broadcast + cloud push
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_KEYS.schedule, JSON.stringify(schedule));
-    } catch {
-      // ignore quota errors
-    }
-  }, [schedule]);
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(STORAGE_KEYS.ledger, JSON.stringify(ledger));
-    } catch {
-      // ignore quota errors
-    }
-  }, [ledger]);
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(STORAGE_KEYS.reminders, JSON.stringify(reminders));
-    } catch {
-      // ignore quota errors
-    }
-  }, [reminders]);
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(STORAGE_KEYS.alarmSettings, JSON.stringify(alarmSettings));
     } catch {
       // ignore quota errors
     }
-  }, [alarmSettings]);
+
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      return;
+    }
+    if (isApplyingRemoteRef.current) return;
+
+    const updatedAt = new Date().toISOString();
+    const nextMeta = {
+      ...loadSyncMeta(),
+      updatedAt,
+      pendingPush: isCloudConfigured(cloudConfig),
+    };
+    setSyncMeta(nextMeta);
+    saveSyncMeta(nextMeta);
+
+    // Notify other open tabs on the same browser immediately
+    syncChannelRef.current?.postMessage({
+      type: 'STATE_UPDATE',
+      senderId: tabIdRef.current,
+      payload: {
+        schedule,
+        ledger,
+        reminders,
+        alarmSettings,
+        passwordHash,
+        updatedAt,
+      },
+    });
+
+    // Debounced push to cloud if configured
+    if (isCloudConfigured(cloudConfig)) {
+      if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
+      pushTimerRef.current = window.setTimeout(() => {
+        performCloudPush();
+      }, 450);
+    }
+  }, [schedule, ledger, reminders, alarmSettings, passwordHash, cloudConfig, performCloudPush]);
+
+  // Cross-tab BroadcastChannel + localStorage event listener
+  useEffect(() => {
+    const channel = createSyncChannel();
+    syncChannelRef.current = channel;
+    if (channel) {
+      channel.onmessage = (event) => {
+        const msg = event?.data;
+        if (!msg || msg.type !== 'STATE_UPDATE' || msg.senderId === tabIdRef.current) return;
+        applyIncomingSnapshot(msg.payload, 'tab');
+      };
+    }
+
+    const handleStorage = (event) => {
+      if (
+        event.key !== STORAGE_KEYS.schedule &&
+        event.key !== STORAGE_KEYS.ledger &&
+        event.key !== STORAGE_KEYS.reminders &&
+        event.key !== STORAGE_KEYS.alarmSettings &&
+        event.key !== STORAGE_KEYS.passwordHash
+      ) {
+        return;
+      }
+      applyIncomingSnapshot(
+        {
+          schedule: readJsonStorage(STORAGE_KEYS.schedule, INITIAL_SCHEDULE),
+          ledger: readJsonStorage(STORAGE_KEYS.ledger, []),
+          reminders: readJsonStorage(STORAGE_KEYS.reminders, []),
+          alarmSettings: readJsonStorage(STORAGE_KEYS.alarmSettings, null),
+          passwordHash: getStoredPasswordHash(),
+          updatedAt: loadSyncMeta().updatedAt || new Date().toISOString(),
+        },
+        'tab'
+      );
+    };
+
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      if (channel) channel.close();
+      syncChannelRef.current = null;
+    };
+  }, [applyIncomingSnapshot]);
+
+  // Cloud lifecycle: initial pull, focus/online sync, periodic poll, and keepalive flush on close
+  useEffect(() => {
+    if (!isCloudConfigured(cloudConfig)) {
+      setSyncStatus('local');
+      return undefined;
+    }
+
+    performCloudPull(cloudConfig, { silent: true });
+
+    const onFocus = () => performCloudPull(cloudConfig, { silent: true });
+    const onOnline = () => performCloudPull(cloudConfig, { silent: true });
+    const onOffline = () => setSyncStatus('offline');
+    const onPageHide = () => {
+      if (loadSyncMeta().pendingPush) {
+        performCloudPush(cloudConfig, { keepalive: true });
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden' && loadSyncMeta().pendingPush) {
+        performCloudPush(cloudConfig, { keepalive: true });
+      } else if (document.visibilityState === 'visible') {
+        performCloudPull(cloudConfig, { silent: true });
+      }
+    };
+
+    const pollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        performCloudPull(cloudConfig, { silent: true });
+      }
+    }, 15000);
+
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.clearInterval(pollTimer);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [cloudConfig, performCloudPull, performCloudPush]);
 
   // Load IndexedDB uploaded files once unlocked
   useEffect(() => {
@@ -368,6 +643,46 @@ export default function App() {
       noteText.trim() ? noteText.trim().slice(0, 90) : 'Cleared subject note.'
     );
     showToast(`Saved note for ${target.subject}`, 'success');
+  };
+
+  const handleAutoSaveNote = (id, noteText) => {
+    setSchedule((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, note: noteText } : item))
+    );
+  };
+
+  const handleConnectCloud = async (nextConfig) => {
+    const saved = saveCloudConfig(nextConfig);
+    setCloudConfig(saved);
+    const ok = await performCloudPull(saved, { silent: false });
+    if (ok) {
+      appendLedger('tasks', 'Cloud Sync Connected', 'Sync', `Room: ${saved.syncKey}`);
+      showToast('Cloud sync connected — progress syncs everywhere now.', 'success');
+    }
+  };
+
+  const handleDisconnectCloud = () => {
+    const fallback = clearCloudConfig();
+    setCloudConfig(fallback);
+    setSyncError('');
+    setSyncStatus(isCloudConfigured(fallback) ? 'idle' : 'local');
+    showToast('Disconnected cloud sync. Progress remains saved locally.', 'info');
+  };
+
+  const handleExportBackup = () => {
+    downloadBackupFile({
+      ...latestStateRef.current,
+      exportedAt: new Date().toISOString(),
+    });
+    showToast('Downloaded backup file.', 'success');
+  };
+
+  const handleImportBackup = (rawText) => {
+    const parsed = parseBackupFile(rawText);
+    applyIncomingSnapshot(parsed, 'backup');
+    appendLedger('tasks', 'Backup Restored', 'Sync', `${parsed.schedule.length} subjects restored.`);
+    showToast('Backup restored successfully.', 'success');
+    setShowSyncModal(false);
   };
 
   const handleSaveTask = (payload) => {
@@ -628,6 +943,31 @@ export default function App() {
           <div className="topbar-actions">
             <button
               type="button"
+              className={`sync-pill sync-${syncStatus}`}
+              onClick={() => setShowSyncModal(true)}
+              title="Sync & backup settings"
+            >
+              {syncStatus === 'syncing' ? (
+                <RefreshCw size={13} className="spin-icon" />
+              ) : syncStatus === 'offline' || syncStatus === 'error' ? (
+                <CloudOff size={13} />
+              ) : (
+                <Cloud size={13} />
+              )}
+              <span className="hide-xs">
+                {syncStatus === 'syncing'
+                  ? 'Syncing…'
+                  : syncStatus === 'synced'
+                    ? 'Synced'
+                    : syncStatus === 'offline'
+                      ? 'Offline'
+                      : syncStatus === 'error'
+                        ? 'Sync Error'
+                        : 'Save / Sync'}
+              </span>
+            </button>
+            <button
+              type="button"
               className="btn btn-soft btn-sm"
               onClick={() => setShowChangePassword(true)}
             >
@@ -855,6 +1195,7 @@ export default function App() {
                   onToggleDay={handleToggleDay}
                   onSetDone={handleSetDone}
                   onSaveNote={handleSaveNote}
+                  onAutoSaveNote={handleAutoSaveNote}
                   onEdit={(task) => setTaskModal({ mode: 'edit', task })}
                   onDelete={requestDeleteTask}
                   onOpenUpload={(id) => setUploadModalSubject(id)}
@@ -912,6 +1253,21 @@ export default function App() {
         <ChangePasswordModal
           onClose={() => setShowChangePassword(false)}
           onChangePassword={handleChangePassword}
+        />
+      )}
+
+      {showSyncModal && (
+        <SyncModal
+          config={cloudConfig}
+          syncStatus={syncStatus}
+          syncError={syncError}
+          lastSyncedAt={syncMeta.lastSyncedAt}
+          onClose={() => setShowSyncModal(false)}
+          onSaveConfig={handleConnectCloud}
+          onDisconnect={handleDisconnectCloud}
+          onSyncNow={() => performCloudPull(cloudConfig, { silent: false })}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportBackup}
         />
       )}
 

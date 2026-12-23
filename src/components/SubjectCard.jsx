@@ -40,6 +40,7 @@ export default function SubjectCard({
   onToggleDay,
   onSetDone,
   onSaveNote,
+  onAutoSaveNote,
   onEdit,
   onDelete,
   onOpenUpload,
@@ -59,6 +60,15 @@ export default function SubjectCard({
     setNoteDraft(item.note || '');
     setNoteDirty(false);
   }, [item.id, item.note]);
+
+  useEffect(() => {
+    if (!noteDirty || !onAutoSaveNote) return undefined;
+    const timer = window.setTimeout(() => {
+      onAutoSaveNote(item.id, noteDraft);
+      setNoteDirty(false);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [noteDirty, noteDraft, item.id, onAutoSaveNote]);
 
   const categoryCounts = useMemo(() => {
     const counts = { All: files.length };
@@ -284,6 +294,12 @@ export default function SubjectCard({
                 setNoteDraft(e.target.value);
                 setNoteDirty(e.target.value !== (item.note || ''));
               }}
+              onBlur={() => {
+                if (noteDirty && onAutoSaveNote) {
+                  onAutoSaveNote(item.id, noteDraft);
+                  setNoteDirty(false);
+                }
+              }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
                   e.preventDefault();
@@ -293,12 +309,12 @@ export default function SubjectCard({
             />
 
             <div className="drawer-note-footer">
-              <span className="note-tip">Tip: Press Ctrl + S to save quickly</span>
+              <span className="note-tip">Auto-saves as you type · Ctrl + S logs to ledger</span>
               <button
                 type="button"
                 className="btn btn-plum btn-sm"
                 onClick={handleNoteSubmit}
-                disabled={!noteDirty}
+                disabled={!noteDirty && !noteDraft.trim()}
               >
                 <Save size={13} />
                 <span>Save Note</span>

@@ -102,4 +102,6 @@ export const STORAGE_KEYS = {
   reminders: 'roaa_planner_reminders_v1',
   alarmSettings: 'roaa_planner_alarm_settings_v1',
   passwordHash: 'roaa_planner_password_hash_v1',
+  syncMeta: 'roaa_planner_sync_meta_v1',
+  syncConfig: 'roaa_planner_sync_config_v1',
 };
