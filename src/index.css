@@ -374,8 +374,10 @@ a {
 }
 
 .auth-card {
-  background: rgba(255, 252, 250, 0.94);
-  backdrop-filter: blur(18px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: #fffcfa;
   border: 1px solid #ead8d2;
   border-radius: 28px;
   padding: 40px 34px 32px;
@@ -441,6 +443,7 @@ a {
 }
 
 .auth-form {
+  width: 100%;
   text-align: left;
   display: grid;
   gap: 14px;
